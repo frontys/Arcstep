@@ -232,15 +232,14 @@ def probe_pin(label):
     scale = density / 160
     # Prefer the lower middle empty workspace (previous screenshot confirmed a
     # wheel there); try several distinct reasonable empty-workspace points.
-    points = [(width//2, int(height*f)) for f in (.75, .60, .50, .40)]
+    points = [(int(width*.844), int(height*f)) for f in (.703, .82, .586, .937)] + [(width//2, int(height*f)) for f in (.75, .60, .50)]
     for i, (x, y) in enumerate(points):
         tag = f"{label}-{i}"
-        shell("am", "force-stop", PKG)
-        shell("am", "start", "-W", "-n", component)
+        shell("input", "keyevent", "KEYCODE_HOME")
         wait_for(lambda: foreground(PKG), "Home did not resume")
         time.sleep(2)
         screenshot(tag + "-home")
-        shell("input", "swipe", str(x), str(y), str(x), str(y), "900")
+        shell("input", "swipe", str(x), str(y), str(x), str(y), "750")
         time.sleep(.7)
         screenshot(tag + "-held")
         try:
@@ -250,6 +249,7 @@ def probe_pin(label):
             center = None
         if center is None:
             print(f"{tag}: visible wheel could not be detected; not tapping", flush=True)
+            shell("input", "keyevent", "KEYCODE_BACK")
             continue
         px, py, top = center
         print(f"{tag}: visible wheel center=({px},{py}), pin=({px},{top})", flush=True)
@@ -271,6 +271,7 @@ def probe_pin(label):
             assert_no_launcher_crash()
             print(f"PASS {label}: pin launched Settings and returned Home", flush=True)
             return True
+        shell("input", "keyevent", "KEYCODE_BACK")
     return False
 
 baseline_pin = probe_pin("baseline")
