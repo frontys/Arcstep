@@ -2,6 +2,7 @@
 """Android 12 emulator-only, signed in-place upgrade and actual Home/launch smoke test."""
 import re
 import subprocess
+import struct
 import sys
 import tempfile
 import time
@@ -153,13 +154,23 @@ print(f"PASS: {before['name']} -> {after['name']} installed in place, Home role 
 # Open the real empty-workspace radial wheel and use the top pin (Settings).
 # Multiple central blank spots accommodate different stock workspace layouts.
 # Validate actual foreground package rather than assuming an icon tap worked.
+# The emulator can ignore requested wm-size overrides. Use the actual
+# framebuffer dimensions and reported current density, not guessed pixels.
+png = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=20)
+assert png[:8] == b"\x89PNG\r\n\x1a\n"
+width, height = struct.unpack(">II", png[16:24])
+density_text = shell("wm", "density")
+density = int(re.findall(r"(?:Physical|Override) density: (\d+)", density_text)[-1])
+radius = round(119 * density / 160)
+x = width // 2
+print(f"Actual framebuffer {width}x{height}, density {density}, wheel radius {radius}", flush=True)
 launched = False
-for y in (900, 1050, 750, 1200):
+for y in (int(height * .50), int(height * .40), int(height * .58), int(height * .35)):
     shell("input", "keyevent", "KEYCODE_HOME")
     time.sleep(2)
-    shell("input", "swipe", "540", str(y), "540", str(y), "750")
+    shell("input", "swipe", str(x), str(y), str(x), str(y), "750")
     time.sleep(.4)
-    shell("input", "tap", "540", str(y - 238))
+    shell("input", "tap", str(x), str(y - radius))
     time.sleep(2)
     assert_no_launcher_crash()
     if foreground(settings_pkg):
