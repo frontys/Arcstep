@@ -24,7 +24,22 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Install Android SDK
-        run: sdkmanager "platforms;android-36.1" "build-tools;36.1.0"
+        shell: bash
+        run: |
+          sdk="$RUNNER_TEMP/arcstep-android-sdk"
+          zip="$RUNNER_TEMP/arcstep-commandlinetools.zip"
+          mkdir -p "$sdk/cmdline-tools"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip -o "$zip"
+          echo "004febf4fc1c08a429c3a8bb9811ce5b48c69652  $zip" | sha1sum -c -
+          unzip -q "$zip" -d "$sdk/cmdline-tools"
+          mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$manager" --sdk_root="$sdk" --licenses >/dev/null
+          set -o pipefail
+          "$manager" --sdk_root="$sdk" "platforms;android-36.1" "build-tools;36.1.0"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
       - name: Build APK
         run: ./gradlew --no-daemon --no-configuration-cache assembleLawnWithQuickstepGithubRelease
       - name: Sign and verify
