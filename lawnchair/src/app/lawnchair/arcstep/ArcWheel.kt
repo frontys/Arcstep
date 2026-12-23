@@ -4,16 +4,19 @@
  */
 package app.lawnchair.arcstep
 
+import android.animation.ValueAnimator
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
-import android.os.Build
+import android.graphics.Typeface
 import android.os.Process
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
@@ -43,23 +46,42 @@ class ArcWheel private constructor(
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val dst = RectF()
     private val loc = IntArray(2)
-    private val accent = if (Build.VERSION.SDK_INT >= 31) {
-        context.getColor(android.R.color.system_accent1_200)
-    } else 0xff80e6c7.toInt()
+    private val palette = ArcPalette(context)
+    private val glyphs = ArcGlyphs()
+    private val accent = palette.accent
     private var anchor = Pt(0f, 0f)
     private var finger = anchor
-    private var branch = anchor
+    private var branchOrigin = anchor
+    private var rootLayout = WheelLayout(anchor, emptyList(), 0f, 0f)
+    private var subLayout = rootLayout
     private var hovered = -1
     private var leaf = -1
     private var category: String? = null
-    private var top = emptyList<Pt>()
-    private var leaves = emptyList<Pt>()
     private var children = emptyList<AppInfo>()
+    private var openedAt = 0L
+    private var firstOpenedAt = 0L
+    private var subGestureStart = anchor
+    private var movedInFolder = false
+    private var returnedInGesture = false
+    private var transitionFrom = anchor
+    private var initialGesture = true
+    private var initialMoved = false
+    private var backArmed = false
+    private var multiTouch = false
+    private var pointerDown = anchor
     private val ordered by lazy(LazyThreadSafetyMode.NONE) {
         val overrides = prefs.all
         val categories = HashMap<String, Int>()
         val collator = Collator.getInstance()
-        currentApps().sortedWith { a, b -> collator.compare(a.title.toString(), b.title.toString()) }
+        currentApps().sortedWith { a, b ->
+            // The phone shortcut occupies the first (top) slot whenever present.
+            val phoneOrder = (if (a.componentName?.packageName in PHONE_PACKAGES) 0 else 1)
+                .compareTo(if (b.componentName?.packageName in PHONE_PACKAGES) 0 else 1)
+            if (phoneOrder != 0) phoneOrder else {
+                val nameOrder = collator.compare(a.title.toString(), b.title.toString())
+                if (nameOrder != 0) nameOrder else a.componentName.toString().compareTo(b.componentName.toString())
+            }
+        }
             .groupBy { info ->
                 val pkg = info.componentName!!.packageName
                 val kind = categories.getOrPut(pkg) {
@@ -75,7 +97,7 @@ class ArcWheel private constructor(
     private val slots by lazy(LazyThreadSafetyMode.NONE) {
         val groupOrder = (prefs.getString("order", null)?.split("|").orEmpty() + Groups.stock)
             .filter { it in Groups.stock }.distinct()
-        pinned.keys.toList() + groupOrder.filter { !ordered[it].isNullOrEmpty() } + OPTIONS
+        List(MAX_PINS) { pinned.keys.elementAtOrNull(it) } + groupOrder.map { it.takeIf { name -> !ordered[name].isNullOrEmpty() } } + OPTIONS
     }
     private val branchTask = Runnable {
         val selected = slots.getOrNull(hovered)
@@ -87,100 +109,180 @@ class ArcWheel private constructor(
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         setWillNotDraw(false)
+        text.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        isClickable = true
+        isFocusableInTouchMode = true
     }
 
     private fun dp(n: Float) = n * resources.displayMetrics.density
-    private fun radius() = dp(119f).coerceAtMost(minOf(width, height) * .34f)
+    private fun layoutAt(point: Pt, count: Int, preferred: Float) =
+        Radial.stable(point, width.toFloat(), height.toFloat(), count, dp(preferred), dp(38f), dp(20f), dp(5f))
     private val personalApps by lazy(LazyThreadSafetyMode.NONE) { visiblePersonalApps(launcher) }
     private fun currentApps() = personalApps
     private fun pulse() {
         if (prefs.getBoolean("haptic", true)) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
-    private fun cancelBranch() {
+
+    private fun beginAnimation(from: Pt) {
+        transitionFrom = from
+        openedAt = SystemClock.uptimeMillis()
+        invalidate()
+    }
+
+    private fun root() {
         removeCallbacks(branchTask)
+        val from = if (category != null) subLayout.center else rootLayout.center
         category = null
         hovered = -1
         leaf = -1
-        leaves = emptyList()
         children = emptyList()
+        backArmed = false
+        beginAnimation(from)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         getLocationOnScreen(loc)
         anchor = Pt(screenX - loc[0], screenY - loc[1])
         finger = anchor
-        top = Radial.points(anchor, w.toFloat(), h.toFloat(), slots.size, radius(), dp(27f))
-        cancelBranch()
+        pointerDown = anchor
+        rootLayout = layoutAt(anchor, slots.size, 119f)
+        category = null
+        firstOpenedAt = SystemClock.uptimeMillis()
+        beginAnimation(anchor)
     }
 
     private fun unfold(name: String) {
         removeCallbacks(branchTask)
+        val index = slots.indexOf(name)
+        if (index < 0 || index >= rootLayout.nodes.size) return
         category = name
-        branch = finger
+        branchOrigin = rootLayout.nodes[index]
         children = ordered[name].orEmpty().take(MAX_APPS)
         val extra = if (ordered[name].orEmpty().size > MAX_APPS) 1 else 0
-        leaves = Radial.points(branch, width.toFloat(), height.toFloat(), children.size + extra, radius() * .94f, dp(24f))
+        subLayout = layoutAt(branchOrigin, children.size + extra, 112f)
         leaf = -1
+        backArmed = false
+        subGestureStart = finger
+        movedInFolder = false
         pulse()
-        invalidate()
+        beginAnimation(branchOrigin)
     }
 
+    private fun inControl(point: Pt, layout: WheelLayout) =
+        point.dist(layout.center) <= layout.controlRadius + dp(5f)
+
+    private fun activateRoot(index: Int) {
+        val slot = slots.getOrNull(index) ?: return
+        when {
+            slot == OPTIONS -> {
+                close()
+                launcher.showDefaultOptions(rootLayout.center.x, rootLayout.center.y)
+            }
+            slot in pinned -> {
+                close()
+                launch(pinned.getValue(slot))
+            }
+            else -> unfold(slot)
+        }
+    }
+
+    /** The first stream belongs to Workspace; subsequent taps belong to this overlay. */
     fun updatePointer(event: MotionEvent): Boolean {
-        val action = event.actionMasked
         if (parent == null) return false
-        if (action == MotionEvent.ACTION_CANCEL || event.pointerCount > 1 || action == MotionEvent.ACTION_DOWN) {
+        val action = event.actionMasked
+        finger = Pt(event.rawX - loc[0], event.rawY - loc[1])
+        if (action == MotionEvent.ACTION_CANCEL || event.pointerCount > 1 || multiTouch) {
+            multiTouch = event.pointerCount > 1
             close()
             return false
         }
-        // The Workspace still owns this event stream; use normalized screen coordinates.
-        finger = Pt(event.rawX - loc[0], event.rawY - loc[1])
+        if (action == MotionEvent.ACTION_DOWN) {
+            pointerDown = finger
+            backArmed = false
+            returnedInGesture = false
+            if (category != null) movedInFolder = true
+            return true
+        }
         if (action == MotionEvent.ACTION_MOVE) {
+            val moved = finger.dist(pointerDown) >= dp(8f)
+            if (initialGesture && moved) initialMoved = true
             if (category != null) {
-                if (anchor.dist(finger) <= dp(22f)) {
-                    cancelBranch()
+                if (finger.dist(subGestureStart) >= dp(12f)) movedInFolder = true
+                if (!inControl(finger, subLayout) && finger.dist(branchOrigin) > dp(27f)) backArmed = true
+                if (backArmed && inControl(finger, subLayout)) {
+                    pulse()
+                    returnedInGesture = true
+                    pointerDown = finger
+                    root()
                 } else {
-                    val next = Radial.pick(branch, finger, leaves, dp(23f), radius() * 1.6f)
+                    val next = Radial.hit(finger, subLayout) { true }
                     if (next >= 0 && next != leaf) pulse()
                     leaf = next
                 }
-            } else {
-                val selected = Radial.pick(anchor, finger, top, dp(26f), radius() * 1.65f)
+            } else if ((!initialGesture || initialMoved) && (!returnedInGesture || moved)) {
+                val selected = Radial.hit(finger, rootLayout) { slots.getOrNull(it) != null }
                 if (selected != hovered) {
                     hovered = selected
                     removeCallbacks(branchTask)
-                    if (selected >= 0) {
+                    val slot = slots.getOrNull(selected)
+                    if (slot != null) {
                         pulse()
-                        if (slots[selected] != OPTIONS && slots[selected] !in pinned) postDelayed(branchTask, 165)
+                        if (slot != OPTIONS && slot !in pinned) postDelayed(branchTask, 140)
                     }
                 }
-                if (selected >= 0 && slots[selected] != OPTIONS && slots[selected] !in pinned && top[selected].dist(finger) < dp(15f)) {
-                    unfold(slots[selected])
-                }
+                val slot = slots.getOrNull(selected)
+                if (slot != null && slot != OPTIONS && slot !in pinned &&
+                    rootLayout.nodes[selected].dist(finger) < dp(12f)) unfold(slot)
             }
             invalidate()
         }
         if (action == MotionEvent.ACTION_UP) {
-            val released = finger
-            val selectedGroup = category
-            val finalSlot = slots.getOrNull(Radial.pick(anchor, released, top, dp(26f), radius() * 1.65f))
-            val finalLeaf = Radial.pick(branch, released, leaves, dp(23f), radius() * 1.6f)
-            val app = children.getOrNull(finalLeaf)
-            val more = selectedGroup != null &&
-                (finalLeaf == children.size && leaves.size > children.size || branch.dist(released) < dp(24f))
-            val cancelled = Radial.cancel(anchor, released, dp(22f), width.toFloat(), height.toFloat())
-            close()
-            if (!cancelled) {
+            removeCallbacks(branchTask)
+            val wasInitial = initialGesture
+            initialGesture = false
+            if (wasInitial && !initialMoved) {
+                // A hold followed by release displays a stable, tappable root menu.
+                requestFocus()
+                return false
+            }
+            val group = category
+            if (group != null) {
+                val hit = if (movedInFolder) Radial.hit(finger, subLayout) { true } else -1
+                val app = children.getOrNull(hit)
                 when {
-                    app != null -> launch(app)
-                    more -> showGroup(selectedGroup!!)
-                    selectedGroup == null && finalSlot == OPTIONS -> launcher.showDefaultOptions(anchor.x, anchor.y)
-                    selectedGroup == null && finalSlot != null && finalSlot in pinned -> launch(pinned.getValue(finalSlot))
-                    selectedGroup == null && finalSlot != null -> showGroup(finalSlot)
+                    app != null -> { close(); launch(app) }
+                    hit >= 0 -> { close(); showGroup(group) }
+                    !wasInitial && inControl(finger, subLayout) -> { pulse(); root(); requestFocus() }
+                    // Releasing after entering a folder leaves it open for a second tap.
+                    wasInitial || inControl(finger, subLayout) -> requestFocus()
+                    else -> close()
+                }
+            } else {
+                val hit = if (returnedInGesture && finger.dist(pointerDown) < dp(8f)) -1 else Radial.hit(finger, rootLayout) { slots.getOrNull(it) != null }
+                when {
+                    hit >= 0 -> { activateRoot(hit); if (parent != null) requestFocus() }
+                    // The back gesture may have changed the level while the finger was held.
+                    returnedInGesture || (wasInitial && !inControl(finger, rootLayout)) -> requestFocus()
+                    else -> close()
                 }
             }
+            invalidate()
             return false
         }
         return true
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        updatePointer(event)
+        return true
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            if (category != null) root() else close()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     private fun launch(app: AppInfo) {
@@ -219,15 +321,15 @@ class ArcWheel private constructor(
     }
 
     private fun line(c: Canvas, from: Pt, to: Pt, selected: Boolean) {
-        paint.color = if (selected) accent else 0x7893b4ae
-        paint.strokeWidth = dp(if (selected) 2.5f else 1f)
+        paint.color = if (selected) accent else palette.connector
+        paint.strokeWidth = dp(if (selected) 2f else 1.25f)
         paint.strokeCap = Paint.Cap.ROUND
         c.drawLine(from.x, from.y, to.x, to.y, paint)
     }
 
     private fun node(c: Canvas, p: Pt, r: Float, title: String, selected: Boolean, app: AppInfo? = null) {
-        circle(c, p, r + dp(1.8f), if (selected) accent else 0xff54736e.toInt())
-        circle(c, p, r, if (selected) 0xff2d4d46.toInt() else 0xff203330.toInt())
+        circle(c, p, r + dp(if (selected) 2f else 1f), if (selected) accent else palette.outline)
+        circle(c, p, r, if (selected) palette.selected else palette.surface)
         val bmp = app?.bitmap?.icon
         if (bmp != null && !bmp.isRecycled) {
             val b = r * .72f
@@ -235,40 +337,96 @@ class ArcWheel private constructor(
             paint.color = Color.WHITE
             c.drawBitmap(bmp, null, dst, paint)
         } else {
-            val glyph = if (title == OPTIONS) "⚙" else GLYPHS[title] ?: title.take(1)
-            caption(c, glyph, Pt(p.x, p.y + dp(6f)), 19f, dp(31f), accent)
+            glyphs.draw(c, title, p, r * 1.15f, if (selected) palette.activeInk else palette.nodeInk)
         }
-        if (selected || category == null) {
-            val pad = dp(32f).coerceAtMost(width / 2f)
-            caption(c, title, Pt(p.x.coerceIn(pad, width - pad), (p.y + r + dp(12f)).coerceAtMost(height - dp(4f))), 10f, dp(61f), Color.WHITE)
-        }
+
+    }
+
+    private fun control(canvas: Canvas, position: Pt, radius: Float, glyph: String) {
+        circle(canvas, position, radius + dp(1.5f), accent)
+        circle(canvas, position, radius, palette.selected)
+        glyphs.draw(canvas, glyph, position, radius * 1.1f, palette.activeInk)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        canvas.drawColor(0xe9111f1e.toInt())
+        val raw = if (ValueAnimator.areAnimatorsEnabled()) ((SystemClock.uptimeMillis() - openedAt) / 190f).coerceIn(0f, 1f) else 1f
+        val progress = Radial.ease(raw)
         val group = category
-        top.forEachIndexed { index, point ->
-            if (group == null || index == hovered) {
-                val selected = index == hovered
-                line(canvas, anchor, point, selected)
-                val app = pinned[slots[index]]
-                node(canvas, point, dp(19f), app?.title?.toString() ?: slots[index], selected, app)
+        val layout = if (group == null) rootLayout else subLayout
+        val center = Radial.mix(transitionFrom, layout.center, progress)
+        val shade = if (ValueAnimator.areAnimatorsEnabled()) ((SystemClock.uptimeMillis() - firstOpenedAt) / 160f).coerceIn(0f, 1f) else 1f
+        canvas.drawColor((palette.scrim and 0x00ffffff) or ((215 * shade).toInt() shl 24))
+        layout.nodes.forEachIndexed { index, target ->
+            val slot = if (group == null) slots.getOrNull(index) else null
+            if (group == null && slot == null) return@forEachIndexed
+            val app = if (group == null) slot?.let { pinned[it] } else children.getOrNull(index)
+            val selected = if (group == null) index == hovered else index == leaf
+            val title = app?.title?.toString() ?: slot ?: "Ещё"
+            val point = Radial.mix(transitionFrom, target, progress)
+            if (raw > .12f) {
+                line(canvas, center, point, selected)
+                // Scale around each node center; hit regions use the stable final positions.
+                canvas.save()
+                val scale = .65f + .35f * progress
+                canvas.scale(scale, scale, point.x, point.y)
+                node(canvas, point, layout.iconRadius, title, selected, app)
+                canvas.restore()
             }
         }
-        circle(canvas, anchor, dp(12f), 0xff39615a.toInt())
-        caption(canvas, "×", Pt(anchor.x, anchor.y + dp(5f)), 15f, dp(20f), Color.WHITE)
-        if (group != null) {
-            leaves.forEachIndexed { index, point ->
-                val app = children.getOrNull(index)
-                line(canvas, branch, point, index == leaf)
-                node(canvas, point, dp(17f), app?.title?.toString() ?: "Ещё", index == leaf, app)
+        if (raw >= .95f) {
+            val labelBoxes = ArrayList<RectF>()
+            val occupied = layout.nodes.filterIndexed { index, _ -> group != null || slots.getOrNull(index) != null }
+                .map { point ->
+                    val r = layout.iconRadius + dp(3f)
+                    RectF(point.x - r, point.y - r, point.x + r, point.y + r)
+                } + RectF(layout.center.x - layout.controlRadius - dp(3f),
+                    layout.center.y - layout.controlRadius - dp(3f),
+                    layout.center.x + layout.controlRadius + dp(3f),
+                    layout.center.y + layout.controlRadius + dp(3f))
+            layout.nodes.forEachIndexed { index, point ->
+                val slot = if (group == null) slots.getOrNull(index) else null
+                if (group == null && slot == null) return@forEachIndexed
+                val app = if (group == null) slot?.let { pinned[it] } else children.getOrNull(index)
+                val name = app?.title?.toString() ?: slot ?: "Ещё"
+                text.textSize = dp(10f)
+                val short = TextUtils.ellipsize(name, text, dp(61f), TextUtils.TruncateAt.END)
+                val tw = text.measureText(short, 0, short.length)
+                val x = point.x.coerceIn(tw / 2f + dp(3f), width - tw / 2f - dp(3f))
+                val y = if (point.y < layout.center.y - dp(10f)) point.y - layout.iconRadius - dp(4f)
+                    else point.y + layout.iconRadius + dp(12f)
+                val box = RectF(x - tw / 2f - dp(2f), y - dp(10f),
+                    x + tw / 2f + dp(2f), y + dp(3f))
+                if (box.top >= 0f && box.bottom <= height &&
+                    occupied.none { RectF.intersects(it, box) } &&
+                    labelBoxes.none { RectF.intersects(it, box) }) {
+                    labelBoxes.add(box)
+                    caption(canvas, short, Pt(x, y), 10f, dp(61f), palette.ink)
+                }
             }
-            circle(canvas, branch, dp(5f), accent)
         }
-        val label = children.getOrNull(leaf)?.title ?: if (leaf >= 0) "Показать все" else group ?: "Проведи к иконке"
-        val hintY = if (anchor.y > height * .5f) dp(42f) else height - dp(37f)
-        caption(canvas, label, Pt(width * .5f, hintY), 15f, width * .82f, Color.WHITE)
+        // Draw exactly one control on top of its own reserved area, not under a leaf.
+        control(canvas, center, layout.controlRadius, if (group == null) "×" else "←")
+        val rootSlot = slots.getOrNull(hovered)
+        val label = if (group != null) {
+            children.getOrNull(leaf)?.title ?: if (leaf >= 0) "Показать все" else group
+        } else {
+            rootSlot?.let { pinned[it]?.title ?: it } ?: "Проведи или нажми на иконку"
+        }
+        val hintY = if (layout.center.y > height * .5f) dp(42f) else height - dp(37f)
+        text.textSize = dp(14f)
+        val fitted = TextUtils.ellipsize(label, text, width * .78f, TextUtils.TruncateAt.END)
+        val hw = text.measureText(fitted, 0, fitted.length) / 2f + dp(16f)
+        paint.color = palette.surface
+        val hintBox = RectF(width * .5f - hw, hintY - dp(21f), width * .5f + hw, hintY + dp(10f))
+        fun intersectsHint(p: Pt, r: Float): Boolean =
+            RectF.intersects(hintBox, RectF(p.x - r, p.y - r, p.x + r, p.y + r))
+        if (!intersectsHint(layout.center, layout.controlRadius) &&
+            layout.nodes.none { intersectsHint(it, layout.iconRadius + dp(3f)) }) {
+            canvas.drawRoundRect(hintBox, dp(16f), dp(16f), paint)
+            caption(canvas, fitted, Pt(width * .5f, hintY), 14f, width * .78f, palette.nodeInk)
+        }
+        if (raw < 1f) postInvalidateOnAnimation()
     }
 
     companion object {
@@ -279,9 +437,8 @@ class ArcWheel private constructor(
         private fun pinnedKeys(prefs: android.content.SharedPreferences) =
             prefs.getString("pins", null)?.split("|").orEmpty().filter { it.isNotBlank() }.distinct().take(MAX_PINS)
         private const val MAX_APPS = 6
-        private val GLYPHS = mapOf("Игры" to "✦", "Общение" to "◉", "Фото и видео" to "▣",
-            "Музыка" to "♫", "Инструменты" to "⚒", "Навигация" to "↗", "Новости" to "≡",
-            "Финансы" to "₴", Groups.OTHER to "…", "Ещё" to "…")
+        private val PHONE_PACKAGES = setOf("com.samsung.android.dialer", "com.google.android.dialer", "com.android.dialer")
+
 
         @JvmStatic
         fun open(launcher: Launcher, screenX: Float, screenY: Float): ArcWheel? {

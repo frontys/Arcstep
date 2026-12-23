@@ -26,7 +26,7 @@
     <dimen name="noqsb_hotseat_bottom_non_tall_padding">0dp</dimen>
     <dimen name="noqsb_hotseat_extra_vertical_size">34dp</dimen>
 
-    <dimen name="lawnchair_dialog_corner_radius">24dp</dimen>
+    <dimen name="lawnchair_dialog_corner_radius">28dp</dimen>
 
     <!-- qsb -->
     <dimen name="all_apps_search_bar_bottom_padding">36dp</dimen>
@@ -53,7 +53,7 @@
     <dimen name="search_result_margin">8dp</dimen>
     <dimen name="search_result_padding">16dp</dimen>
     <dimen name="search_result_padding_medium">12dp</dimen>
-    <dimen name="search_result_radius">4dp</dimen>
+    <dimen name="search_result_radius">12dp</dimen>
     <dimen name="search_result_row_height">88dp</dimen>
     <dimen name="search_result_row_medium_height">72dp</dimen>
     <dimen name="search_result_small_row_height">56dp</dimen>

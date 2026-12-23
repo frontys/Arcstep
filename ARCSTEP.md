@@ -1,4 +1,4 @@
-# Arcstep 2.0.0
+# Arcstep 2.1.0
 
 An unofficial launcher based on Lawnchair 15 Beta 3
 (`505dbc40e6154c05158b5d0271c45f6a885a411b`). Upstream's Android Home activity,
@@ -11,8 +11,13 @@ Arcstep adds a press-and-drag wheel to the empty-workspace touch handler.
    upstream Lawnchair. Their home layouts will not migrate automatically.
 2. On Samsung: **Settings → Apps → Choose default apps → Home app → Arcstep**.
    Choose **One UI Home** there to revert. No root or QuickSwitch required.
-3. Hold an empty spot, drag toward a category and continue to its app. Returning
-   to the center cancels. Release at a category to see its full list.
+3. Hold an empty spot. Drag to an icon to open it, or release and tap an icon.
+   Every menu uses a consistent clockwise layout, shifted as a whole to fit
+   the screen. A phone shortcut is first in the Communication folder. The
+   center × closes the root; the center ← of a folder returns to the root.
+   Release over a folder to keep its second-level wheel open. “Ещё” opens a
+   full list for longer folders. Entering and returning from each level animates
+   in ~190 ms and respects the system animation-disabled setting.
 4. The **Экран** slot opens normal home options (widgets, wallpaper and Home
    settings). **Меню Arcstep** controls vibration, order, manual categories and
    up to two direct pins. Assignments are stored on device. The wheel respects
@@ -35,7 +40,7 @@ git submodule update --init --recursive
 For repeat installs signed by the same identity, use a persistent keystore with
 the upstream `keystore.properties` setup. Signing keys and local signing configuration must never be committed.
 
-The geometry smoke test is `arcstep-tests/GeometryTest.kt`; run together with
+The geometry and animation math smoke test is `arcstep-tests/GeometryTest.kt`; run together with
 `lawnchair/src/app/lawnchair/arcstep/ArcGeometry.kt` via Kotlin/JVM.
 Lawnchair and AOSP copyright and license notices remain in the upstream files.
 
