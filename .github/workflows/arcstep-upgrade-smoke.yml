@@ -23,7 +23,7 @@ permissions:
   contents: read
 jobs:
   upgrade-smoke:
-    if: github.repository == 'frontys/Arcstep' && github.ref == 'refs/heads/arcstep'
+    if: github.repository == 'frontys/Arcstep' && (github.ref == 'refs/heads/arcstep' || github.ref == 'refs/heads/arcstep-wheel-probe')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -113,5 +113,14 @@ jobs:
         with:
           name: Arcstep-smoke-diagnostic
           path: ${{ runner.temp }}/arcstep-smoke-failure.png
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Save wheel evidence from disposable emulator
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v7
+        with:
+          name: Arcstep-wheel-probe
+          path: ${{ runner.temp }}/arcstep-wheel-probe
           if-no-files-found: ignore
           retention-days: 3

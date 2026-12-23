@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Android 12 emulator-only, signed in-place upgrade and actual Home/launch smoke test."""
+import os
 import re
 import subprocess
 import struct
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+
 from pathlib import Path
 
 PKG = "dev.agafon.arcstep"
@@ -142,32 +144,130 @@ print("BASELINE synthetic wheel settings present", flush=True)
 
 # Compare the same UI probe on baseline and candidate to distinguish a
 # launcher regression from a coordinate/emulator/test-fixture failure.
-def probe_pin(label):
+# Preserve every observed stage, without reading user data: the workflow only
+# runs on a newly booted, disposable emulator seeded with synthetic fixtures.
+DIAG = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "arcstep-wheel-probe"
+DIAG.mkdir(parents=True, exist_ok=True)
+
+
+def screenshot(name):
     png = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=20)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
-    width, height = struct.unpack(">II", png[16:24])
+    (DIAG / (name + ".png")).write_bytes(png)
+    return struct.unpack(">II", png[16:24])
+
+
+def rgba_frame():
+    data = subprocess.check_output(["adb", "exec-out", "screencap"], timeout=20)
+    width, height, fmt = struct.unpack_from("<III", data)
+    offset = len(data) - width * height * 4
+    if fmt not in (1, 2) or offset not in (12, 16):
+        raise ValueError(f"Unexpected screencap format: {width}x{height}, format={fmt}, header={offset}")
+    return width, height, data[offset:]
+
+
+def pixel(frame, x, y):
+    width, height, data = frame
+    x, y = int(x), int(y)
+    i = (y * width + x) * 4
+    return tuple(data[i:i+3])
+
+
+def wheel_top(frame, x, y, scale):
+    """Find the actual wheel center from the distinctive solid radial control.
+
+    The X control's filled disc has one color unlike its outline, and that same
+    fill is visible in four quadrants of the disc away from the X glyph.
+    Require matching fill in all four directions, a contrasting thin outline,
+    and the radial node at the expected distance. A missing wheel is not a
+    failed launch: don't tap an unrelated point on the desktop.
+    """
+    width, height, _ = frame
+    radius = round(119 * scale)
+    control = round(min(20, 119 * .28) * scale)
+    inset = round(38 * scale) + radius
+    cx = max(inset, min(width - inset, x))
+    cy = max(inset, min(height - inset, y))
+    # Location can shift slightly with real drag-layer bounds or window insets.
+    candidates = []
+    step = max(1, round(scale * 1.5))
+    for dy in range(-round(30*scale), round(30*scale)+1, step):
+        for dx in range(-round(24*scale), round(24*scale)+1, step):
+            px, py = cx + dx, cy + dy
+            if min(px, width-px, py, height-py) <= control + 4:
+                continue
+            inside = [pixel(frame, px + dotx*round(control*.72), py + doty*round(control*.72))
+                      for dotx, doty in ((-1,0),(1,0),(0,-1),(0,1))]
+            if len(set(inside)) != 1:
+                continue
+            ring_r = control + max(1, round(scale))
+            ring = [pixel(frame, px + dotx*ring_r, py + doty*ring_r)
+                    for dotx, doty in ((-1,0),(1,0),(0,-1),(0,1))]
+            if len(set(ring)) != 1:
+                continue
+            if sum(abs(a-b) for a,b in zip(inside[0], ring[0])) < 60:
+                continue
+            top_y = py - radius
+            if top_y < control:
+                continue
+            # Node surface samples sit outside the app bitmap.
+            nr = round(min(20*scale, radius*0.31)*.85)
+            samples = [pixel(frame, px + nr, top_y), pixel(frame, px - nr, top_y),
+                       pixel(frame, px, top_y - nr)]
+            if len(set(samples)) != 1:
+                continue
+            candidates.append((px, py, top_y))
+    if not candidates:
+        return None
+    # Ring alignment typically yields one center; select closest to predicted
+    # location, and reject an ambiguous broad cluster instead of blind taps.
+    best = min(candidates, key=lambda p: (p[0]-cx)**2 + (p[1]-cy)**2)
+    return best
+
+
+def probe_pin(label):
+    width, height = screenshot(label + "-initial")
     density = int(re.findall(r"(?:Physical|Override) density: (\d+)", shell("wm", "density"))[-1])
-    radius = round(119 * density / 160)
-    x = width // 2
-    print(f"{label}: framebuffer {width}x{height}, density {density}, radius {radius}", flush=True)
-    for y in (int(height * .50), int(height * .40)):
+    print(f"{label}: framebuffer {width}x{height}, {shell('wm', 'size')}, density {density}", flush=True)
+    scale = density / 160
+    # Prefer the lower middle empty workspace (previous screenshot confirmed a
+    # wheel there); try several distinct reasonable empty-workspace points.
+    points = [(width//2, int(height*f)) for f in (.75, .60, .50, .40)]
+    for i, (x, y) in enumerate(points):
+        tag = f"{label}-{i}"
         shell("am", "force-stop", PKG)
         shell("am", "start", "-W", "-n", component)
         wait_for(lambda: foreground(PKG), "Home did not resume")
-        time.sleep(1)
+        time.sleep(2)
+        screenshot(tag + "-home")
         shell("input", "swipe", str(x), str(y), str(x), str(y), "900")
         time.sleep(.7)
-        shell("input", "tap", str(x), str(y - radius))
-        time.sleep(3)
+        screenshot(tag + "-held")
+        try:
+            center = wheel_top(rgba_frame(), x, y, scale)
+        except ValueError as error:
+            print(f"{tag}: {error}", flush=True)
+            center = None
+        if center is None:
+            print(f"{tag}: visible wheel could not be detected; not tapping", flush=True)
+            continue
+        px, py, top = center
+        print(f"{tag}: visible wheel center=({px},{py}), pin=({px},{top})", flush=True)
+        shell("input", "tap", str(px), str(top))
+        time.sleep(2)
+        screenshot(tag + "-tapped")
         assert_no_launcher_crash()
         resumed = [line.strip() for line in shell("dumpsys", "activity", "activities").splitlines()
                    if "mResumedActivity" in line or "topResumedActivity" in line]
         focus = [line.strip() for line in shell("dumpsys", "window").splitlines()
                  if "mCurrentFocus" in line]
-        print(f"{label}: tap ({x}, {y-radius}), resumed={resumed}, focus={focus}", flush=True)
+        activity_log = adb("logcat", "-d", "-s", "ActivityTaskManager:I", "ActivityManager:I")
+        (DIAG / (tag + "-activity.txt")).write_text(activity_log)
+        print(f"{tag}: resumed={resumed}, focus={focus}", flush=True)
         if foreground(settings_pkg) or any(settings_pkg + "/" in l for l in focus):
             shell("input", "keyevent", "KEYCODE_HOME")
             wait_for(lambda: foreground(PKG), "Home failed after pin launch")
+            screenshot(tag + "-returned-home")
             assert_no_launcher_crash()
             print(f"PASS {label}: pin launched Settings and returned Home", flush=True)
             return True
