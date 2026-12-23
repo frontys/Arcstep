@@ -140,6 +140,42 @@ assert read_settings() == expected
 assert_no_launcher_crash()
 print("BASELINE synthetic wheel settings present", flush=True)
 
+# Compare the same UI probe on baseline and candidate to distinguish a
+# launcher regression from a coordinate/emulator/test-fixture failure.
+def probe_pin(label):
+    png = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=20)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", png[16:24])
+    density = int(re.findall(r"(?:Physical|Override) density: (\d+)", shell("wm", "density"))[-1])
+    radius = round(119 * density / 160)
+    x = width // 2
+    print(f"{label}: framebuffer {width}x{height}, density {density}, radius {radius}", flush=True)
+    for y in (int(height * .50), int(height * .40)):
+        shell("am", "force-stop", PKG)
+        shell("am", "start", "-W", "-n", component)
+        wait_for(lambda: foreground(PKG), "Home did not resume")
+        time.sleep(1)
+        shell("input", "swipe", str(x), str(y), str(x), str(y), "900")
+        time.sleep(.7)
+        shell("input", "tap", str(x), str(y - radius))
+        time.sleep(3)
+        assert_no_launcher_crash()
+        resumed = [line.strip() for line in shell("dumpsys", "activity", "activities").splitlines()
+                   if "mResumedActivity" in line or "topResumedActivity" in line]
+        focus = [line.strip() for line in shell("dumpsys", "window").splitlines()
+                 if "mCurrentFocus" in line]
+        print(f"{label}: tap ({x}, {y-radius}), resumed={resumed}, focus={focus}", flush=True)
+        if foreground(settings_pkg) or any(settings_pkg + "/" in l for l in focus):
+            shell("input", "keyevent", "KEYCODE_HOME")
+            wait_for(lambda: foreground(PKG), "Home failed after pin launch")
+            assert_no_launcher_crash()
+            print(f"PASS {label}: pin launched Settings and returned Home", flush=True)
+            return True
+    return False
+
+baseline_pin = probe_pin("baseline")
+print(f"Baseline UI pin verified: {baseline_pin}", flush=True)
+shell("input", "keyevent", "KEYCODE_HOME")
 # No uninstall, no pm clear, no data reset.
 assert "Success" in adb("install", "-r", candidate)
 after = manifest_state()
@@ -151,34 +187,6 @@ wait_for(lambda: foreground(PKG), "Updated Arcstep not active as Home")
 assert read_settings() == expected, (read_settings(), expected)
 print(f"PASS: {before['name']} -> {after['name']} installed in place, Home role and all 5 synthetic wheel settings preserved", flush=True)
 
-# Open the real empty-workspace radial wheel and use the top pin (Settings).
-# Multiple central blank spots accommodate different stock workspace layouts.
-# Validate actual foreground package rather than assuming an icon tap worked.
-# The emulator can ignore requested wm-size overrides. Use the actual
-# framebuffer dimensions and reported current density, not guessed pixels.
-png = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=20)
-assert png[:8] == b"\x89PNG\r\n\x1a\n"
-width, height = struct.unpack(">II", png[16:24])
-density_text = shell("wm", "density")
-density = int(re.findall(r"(?:Physical|Override) density: (\d+)", density_text)[-1])
-radius = round(119 * density / 160)
-x = width // 2
-print(f"Actual framebuffer {width}x{height}, density {density}, wheel radius {radius}", flush=True)
-launched = False
-for y in (int(height * .50), int(height * .40), int(height * .58), int(height * .35)):
-    shell("input", "keyevent", "KEYCODE_HOME")
-    time.sleep(2)
-    shell("input", "swipe", str(x), str(y), str(x), str(y), "750")
-    time.sleep(.4)
-    shell("input", "tap", str(x), str(y - radius))
-    time.sleep(2)
-    assert_no_launcher_crash()
-    if foreground(settings_pkg):
-        launched = True
-        break
-    shell("input", "keyevent", "KEYCODE_BACK")
-assert launched, "Pinned Settings launch not verified; inspect emulator UI"
-shell("input", "keyevent", "KEYCODE_HOME")
-wait_for(lambda: foreground(PKG), "Home failed after launching pin")
-assert_no_launcher_crash()
+candidate_pin = probe_pin("candidate")
+assert candidate_pin, ("Candidate pin not verified; baseline pin verified=" + str(baseline_pin))
 print("PASS: actual long-press wheel pin launched Settings; returned to Arcstep Home; no launcher crash", flush=True)
