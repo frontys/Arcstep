@@ -1,4 +1,4 @@
-# Arcstep 2.1.0
+# Arcstep 2.1.1
 
 An unofficial launcher based on Lawnchair 15 Beta 3
 (`505dbc40e6154c05158b5d0271c45f6a885a411b`). Upstream's Android Home activity,
@@ -47,3 +47,9 @@ Lawnchair and AOSP copyright and license notices remain in the upstream files.
 ## Security and privacy
 
 The radial launcher uses Android's application catalog and local private preferences for categories and pins. It adds no network requests or permissions. Upstream Lawnchair capabilities remain, including optional notification and accessibility access, contacts/search, backups, and network-powered search suggestions and manual crash-report upload. Do not grant optional sensitive permissions unless you need the corresponding feature. No user records, profiles, account credentials, or signing keys are part of the Arcstep changes. The release APK was developer-signed; production distribution should use a dedicated protected release key. The source changes were statically reviewed, but this is not a comprehensive upstream/dependency or on-device security certification.
+
+## Signed releases
+
+The Arcstep signed APK workflow is manual, restricted to this fork’s arcstep branch and signing environment. The private signing key and password are environment secrets, never source files. Signed outputs are verified against the public certificate SHA-256 fingerprint and the Arcstep package name. After the first install of a release signed by this key, future releases with higher version codes use the same signing identity. Earlier debug-signed APKs cannot be updated in place.
+
+2.1.1 fixes redundant removal of the radial overlay during Android touch cancellation by scheduling one guarded removal after dispatch.

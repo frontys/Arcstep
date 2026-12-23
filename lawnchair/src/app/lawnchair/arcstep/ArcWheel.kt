@@ -69,6 +69,7 @@ class ArcWheel private constructor(
     private var backArmed = false
     private var multiTouch = false
     private var pointerDown = anchor
+    private val closeGate = WheelCloseGate()
     private val ordered by lazy(LazyThreadSafetyMode.NONE) {
         val overrides = prefs.all
         val categories = HashMap<String, Int>()
@@ -101,7 +102,7 @@ class ArcWheel private constructor(
     }
     private val branchTask = Runnable {
         val selected = slots.getOrNull(hovered)
-        if (parent != null && category == null && selected != null && selected != OPTIONS && selected !in pinned) {
+        if (!closeGate.isClosing && parent != null && category == null && selected != null && selected != OPTIONS && selected !in pinned) {
             unfold(selected)
         }
     }
@@ -175,12 +176,10 @@ class ArcWheel private constructor(
         val slot = slots.getOrNull(index) ?: return
         when {
             slot == OPTIONS -> {
-                close()
-                launcher.showDefaultOptions(rootLayout.center.x, rootLayout.center.y)
+                close { launcher.showDefaultOptions(rootLayout.center.x, rootLayout.center.y) }
             }
             slot in pinned -> {
-                close()
-                launch(pinned.getValue(slot))
+                close { launch(pinned.getValue(slot)) }
             }
             else -> unfold(slot)
         }
@@ -188,7 +187,7 @@ class ArcWheel private constructor(
 
     /** The first stream belongs to Workspace; subsequent taps belong to this overlay. */
     fun updatePointer(event: MotionEvent): Boolean {
-        if (parent == null) return false
+        if (closeGate.isClosing || parent == null) return false
         val action = event.actionMasked
         finger = Pt(event.rawX - loc[0], event.rawY - loc[1])
         if (action == MotionEvent.ACTION_CANCEL || event.pointerCount > 1 || multiTouch) {
@@ -250,8 +249,8 @@ class ArcWheel private constructor(
                 val hit = if (movedInFolder) Radial.hit(finger, subLayout) { true } else -1
                 val app = children.getOrNull(hit)
                 when {
-                    app != null -> { close(); launch(app) }
-                    hit >= 0 -> { close(); showGroup(group) }
+                    app != null -> close { launch(app) }
+                    hit >= 0 -> close { showGroup(group) }
                     !wasInitial && inControl(finger, subLayout) -> { pulse(); root(); requestFocus() }
                     // Releasing after entering a folder leaves it open for a second tap.
                     wasInitial || inControl(finger, subLayout) -> requestFocus()
@@ -260,7 +259,7 @@ class ArcWheel private constructor(
             } else {
                 val hit = if (returnedInGesture && finger.dist(pointerDown) < dp(8f)) -1 else Radial.hit(finger, rootLayout) { slots.getOrNull(it) != null }
                 when {
-                    hit >= 0 -> { activateRoot(hit); if (parent != null) requestFocus() }
+                    hit >= 0 -> { activateRoot(hit); if (!closeGate.isClosing && parent != null) requestFocus() }
                     // The back gesture may have changed the level while the finger was held.
                     returnedInGesture || (wasInitial && !inControl(finger, rootLayout)) -> requestFocus()
                     else -> close()
@@ -279,7 +278,9 @@ class ArcWheel private constructor(
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
-            if (category != null) root() else close()
+            if (!closeGate.isClosing) {
+                if (category != null) root() else close()
+            }
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -289,9 +290,26 @@ class ArcWheel private constructor(
         app.intent?.let { launcher.startActivitySafely(null, it, app) }
     }
 
-    private fun close() {
-        removeCallbacks(branchTask)
-        (parent as? ViewGroup)?.removeView(this)
+    private fun close(afterClose: () -> Unit = {}) {
+        val layer = parent as? ViewGroup ?: return
+        closeGate.request(
+            enqueue = { finish ->
+                removeCallbacks(branchTask)
+                invalidate()
+                // Never mutate the child array during touch dispatch. removeView may
+                // itself send ACTION_CANCEL before clearing the child's parent.
+                layer.post { finish() }
+            },
+            remove = {
+                if (parent !== layer) {
+                    false
+                } else {
+                    layer.removeView(this)
+                    true
+                }
+            },
+            afterClose = afterClose,
+        )
     }
 
     override fun onDetachedFromWindow() {
@@ -350,6 +368,7 @@ class ArcWheel private constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (closeGate.isClosing) return
         val raw = if (ValueAnimator.areAnimatorsEnabled()) ((SystemClock.uptimeMillis() - openedAt) / 190f).coerceIn(0f, 1f) else 1f
         val progress = Radial.ease(raw)
         val group = category
