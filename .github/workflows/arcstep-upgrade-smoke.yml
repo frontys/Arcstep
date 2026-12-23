@@ -1,0 +1,117 @@
+name: Arcstep Android 12 upgrade
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_run_id:
+        description: Previous signed APK run ID
+        required: true
+        type: string
+      candidate_run_id:
+        description: Candidate signed APK run ID
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      baseline_run_id:
+        required: true
+        type: string
+      candidate_run_id:
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+jobs:
+  upgrade-smoke:
+    if: github.repository == 'frontys/Arcstep' && github.ref == 'refs/heads/arcstep'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout test script
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Download previous signed APK
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: Arcstep-signed
+          run-id: ${{ inputs.baseline_run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: baseline-apk
+      - name: Download candidate signed APK
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: Arcstep-signed
+          run-id: ${{ inputs.candidate_run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: candidate-apk
+      - name: Set up Java 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install official Android emulator and SDK
+        shell: bash
+        run: |
+          sdk="$RUNNER_TEMP/arcstep-test-sdk"
+          zip="$RUNNER_TEMP/arcstep-test-tools.zip"
+          mkdir -p "$sdk/cmdline-tools"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip -o "$zip"
+          echo "004febf4fc1c08a429c3a8bb9811ce5b48c69652  $zip" | sha1sum -c -
+          unzip -q "$zip" -d "$sdk/cmdline-tools"
+          mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$manager" --sdk_root="$sdk" --licenses >/dev/null
+          set -o pipefail
+          "$manager" --sdk_root="$sdk" "platform-tools" "build-tools;36.1.0" "emulator" "system-images;android-31;google_apis;x86_64"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          echo "$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+      - name: Verify signed APKs and boot Android 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd baseline-apk && sha256sum -c SHA256SUMS)
+          (cd candidate-apk && sha256sum -c SHA256SUMS)
+          mapfile -t before < <(find baseline-apk -maxdepth 1 -name '*.apk')
+          mapfile -t after < <(find candidate-apk -maxdepth 1 -name '*.apk')
+          test "${#before[@]}" = 1 && test "${#after[@]}" = 1
+          for apk in "${before[0]}" "${after[0]}"; do
+            scan="$("$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --print-certs "$apk")"
+            echo "$scan" | grep -Fx 'Signer #1 certificate SHA-256 digest: 9e6368580e7024d46e431c42f46e1c76bcce47724cdc4cf8b1893b2ace993a0f'
+            "$ANDROID_HOME/build-tools/36.1.0/aapt" dump badging "$apk" | grep "^package: name='dev.agafon.arcstep'"
+          done
+          sudo chmod a+rw /dev/kvm
+          emulator -accel-check
+          echo no | avdmanager create avd -n arcstep-api31 -k "system-images;android-31;google_apis;x86_64" --force
+          emulator -avd arcstep-api31 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          trap 'status=$?; if (( status != 0 )); then timeout 10 adb logcat -b crash -d || true; timeout 10 adb exec-out screencap -p > "$RUNNER_TEMP/arcstep-smoke-failure.png" || true; fi; timeout 10 adb emu kill || true; exit "$status"' EXIT
+          timeout 180 adb wait-for-device
+          for i in {1..90}; do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          python3 arcstep-tests/upgrade_smoke.py "${before[0]}" "${after[0]}"
+      - name: Emulator diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          tail -80 "$RUNNER_TEMP/emulator.log" || true
+          timeout 10 adb logcat -b crash -d || true
+      - name: Save synthetic emulator failure screenshot
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v7
+        with:
+          name: Arcstep-smoke-diagnostic
+          path: ${{ runner.temp }}/arcstep-smoke-failure.png
+          if-no-files-found: ignore
+          retention-days: 3

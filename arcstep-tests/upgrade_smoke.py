@@ -93,9 +93,17 @@ print(f"BASELINE Home={home()} version={before['name']}", flush=True)
 settings_pkg = "com.android.settings"
 settings_component = shell("cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", settings_pkg).splitlines()[-1]
 assert settings_component.startswith(settings_pkg + "/"), settings_component
-phone = next((p for p in ("com.google.android.dialer", "com.android.dialer", "com.google.android.contacts", "com.android.contacts")
-              if shell("pm", "path", p).startswith("package:")), None)
-assert phone, "No fixture Phone/Contacts app"
+installed = set(line.removeprefix("package:") for line in shell("pm", "list", "packages").splitlines())
+phone = next((p for p in ("com.google.android.dialer", "com.android.dialer",
+                           "com.google.android.contacts", "com.android.contacts",
+                           "com.android.calculator2", "com.google.android.calculator",
+                           "com.android.chrome", "com.android.calendar",
+                           "com.google.android.calendar", "com.android.documentsui") if p in installed), None)
+# A missing optional app is normal in different emulator images. The second pin
+# is a persistence fixture; only Settings (the verified first pin) is launched.
+if phone is None:
+    phone = next(p for p in sorted(installed) if p != settings_pkg and p != PKG)
+print(f"Second synthetic pin: {phone}", flush=True)
 expected = {
     "enabled": "true", "haptic": "false",
     "pins": settings_pkg + "|" + phone,
