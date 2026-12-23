@@ -3,6 +3,7 @@ package app.lawnchair.ui.popup
 import android.view.View
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import app.lawnchair.arcstep.ArcWheel
 import app.lawnchair.preferences2.PreferenceManager2.Companion.getInstance
 import com.android.launcher3.Launcher
 import com.android.launcher3.R
@@ -20,6 +21,7 @@ object LauncherOptionsPopup {
         LauncherOptionPopupItem("wallpaper", true),
         LauncherOptionPopupItem("widgets", true),
         LauncherOptionPopupItem("home_settings", true),
+        LauncherOptionPopupItem("arcstep", true),
         LauncherOptionPopupItem("sys_settings", false),
     )
 
@@ -99,6 +101,12 @@ object LauncherOptionsPopup {
                 LauncherEvent.LAUNCHER_WIDGETSTRAY_BUTTON_TAP_OR_LONGPRESS,
                 onStartWidgetsMenu,
             ),
+            "arcstep" to OptionItem(
+                launcher,
+                R.string.arcstep_menu,
+                R.drawable.ic_setting,
+                LauncherEvent.IGNORE,
+            ) { ArcWheel.settings(launcher); true },
             "home_settings" to OptionItem(
                 launcher,
                 R.string.settings_button_text,
@@ -157,6 +165,11 @@ object LauncherOptionsPopup {
             "widgets" -> LauncherOptionMetadata(
                 label = R.string.widget_button_text,
                 icon = R.drawable.ic_widget,
+            )
+
+            "arcstep" -> LauncherOptionMetadata(
+                label = R.string.arcstep_menu,
+                icon = R.drawable.ic_setting,
             )
 
             "home_settings" -> LauncherOptionMetadata(

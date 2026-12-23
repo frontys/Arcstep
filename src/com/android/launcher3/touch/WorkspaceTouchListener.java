@@ -53,6 +53,7 @@ import com.android.launcher3.testing.shared.TestProtocol;
 import com.android.launcher3.util.TouchUtil;
 
 import app.lawnchair.LawnchairLauncher;
+import app.lawnchair.arcstep.ArcWheel;
 
 /**
  * Helper class to handle touch on empty space in workspace and show options
@@ -79,6 +80,8 @@ public class WorkspaceTouchListener extends GestureDetector.SimpleOnGestureListe
     private final Launcher mLauncher;
     private final Workspace<?> mWorkspace;
     private final PointF mTouchDownPoint = new PointF();
+    private final PointF mScreenDown = new PointF();
+    private ArcWheel mArcWheel;
     private final float mTouchSlop;
 
     private int mLongPressState = STATE_CANCELLED;
@@ -103,6 +106,11 @@ public class WorkspaceTouchListener extends GestureDetector.SimpleOnGestureListe
 
         int action = ev.getActionMasked();
         if (action == ACTION_DOWN) {
+            if (mArcWheel != null) {
+                ArcWheel.dismiss(mLauncher);
+                mArcWheel = null;
+                cancelLongPress();
+            }
             // Check if we can handle long press.
             boolean handleLongPress = canHandleLongPress();
 
@@ -121,9 +129,10 @@ public class WorkspaceTouchListener extends GestureDetector.SimpleOnGestureListe
             if (handleLongPress) {
                 mLongPressState = STATE_REQUESTED;
                 mTouchDownPoint.set(ev.getX(), ev.getY());
+                mScreenDown.set(ev.getRawX(), ev.getRawY());
                 // Mouse right button's ACTION_DOWN should immediately show menu
                 if (TouchUtil.isMouseRightClickDownOrMove(ev)) {
-                    maybeShowMenu();
+                    maybeShowMenu(false);
                     return true;
                 }
             }
@@ -140,6 +149,13 @@ public class WorkspaceTouchListener extends GestureDetector.SimpleOnGestureListe
 
             ev.setAction(action);
             mLongPressState = STATE_COMPLETED;
+        }
+
+        if (mArcWheel != null) {
+            boolean active = mArcWheel.updatePointer(ev);
+            if (!active) mArcWheel = null;
+            if (action == ACTION_UP || action == ACTION_CANCEL) cancelLongPress();
+            return true;
         }
 
         boolean isInAllAppsBottomSheet = mLauncher.isInState(ALL_APPS)
@@ -207,10 +223,10 @@ public class WorkspaceTouchListener extends GestureDetector.SimpleOnGestureListe
 
     @Override
     public void onLongPress(MotionEvent event) {
-        maybeShowMenu();
+        maybeShowMenu(true);
     }
 
-    private void maybeShowMenu() {
+    private void maybeShowMenu(boolean useWheel) {
         if (mLongPressState == STATE_REQUESTED) {
             TestLogging.recordEvent(TestProtocol.SEQUENCE_MAIN, "Workspace.longPress");
             if (canHandleLongPress()) {
@@ -220,7 +236,10 @@ public class WorkspaceTouchListener extends GestureDetector.SimpleOnGestureListe
                 mWorkspace.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
                         HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
                 mLauncher.getStatsLogManager().logger().log(LAUNCHER_WORKSPACE_LONGPRESS);
-                mLauncher.showDefaultOptions(mTouchDownPoint.x, mTouchDownPoint.y);
+                mArcWheel = useWheel ? ArcWheel.open(mLauncher, mScreenDown.x, mScreenDown.y) : null;
+                if (mArcWheel == null) {
+                    mLauncher.showDefaultOptions(mTouchDownPoint.x, mTouchDownPoint.y);
+                }
                 if (FeatureFlags.enableSplitContextually() && mLauncher.isSplitSelectionActive()) {
                     mLauncher.dismissSplitSelection(LAUNCHER_SPLIT_SELECTION_EXIT_INTERRUPTED);
                 }
