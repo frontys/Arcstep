@@ -69,6 +69,11 @@ class ArcWheel private constructor(
     private var backArmed = false
     private var multiTouch = false
     private var pointerDown = anchor
+    private var pointerMoved = false
+    private var tappedTarget = Radial.TAP_NONE
+    private var tapGroup: String? = null
+    private var tapWasAnimating = false
+    private var drawnRaw: Float? = null
     private val closeGate = WheelCloseGate()
     private val ordered by lazy(LazyThreadSafetyMode.NONE) {
         val overrides = prefs.all
@@ -126,6 +131,7 @@ class ArcWheel private constructor(
 
     private fun beginAnimation(from: Pt) {
         transitionFrom = from
+        drawnRaw = null
         openedAt = SystemClock.uptimeMillis()
         invalidate()
     }
@@ -197,6 +203,15 @@ class ArcWheel private constructor(
         }
         if (action == MotionEvent.ACTION_DOWN) {
             pointerDown = finger
+            pointerMoved = false
+            tapGroup = category
+            val layout = if (tapGroup == null) rootLayout else subLayout
+            tapWasAnimating = (drawnRaw ?: 0f) < 1f
+            tappedTarget = drawnRaw?.let { raw ->
+                Radial.tapHit(finger, layout, transitionFrom, raw, dp(5f)) {
+                    tapGroup != null || slots.getOrNull(it) != null
+                }
+            } ?: Radial.TAP_NONE
             backArmed = false
             returnedInGesture = false
             if (category != null) movedInFolder = true
@@ -204,7 +219,10 @@ class ArcWheel private constructor(
         }
         if (action == MotionEvent.ACTION_MOVE) {
             val moved = finger.dist(pointerDown) >= dp(8f)
+            if (moved) pointerMoved = true
             if (initialGesture && moved) initialMoved = true
+            // Tiny touch jitter must not turn a tap into an automatic folder gesture.
+            if (!initialGesture && !pointerMoved) return true
             if (category != null) {
                 if (finger.dist(subGestureStart) >= dp(12f)) movedInFolder = true
                 if (!inControl(finger, subLayout) && finger.dist(branchOrigin) > dp(27f)) backArmed = true
@@ -245,6 +263,27 @@ class ArcWheel private constructor(
                 return false
             }
             val group = category
+            if (!wasInitial && !pointerMoved && finger.dist(pointerDown) < dp(8f) &&
+                tapGroup == group && !returnedInGesture) {
+                // Capture on DOWN: a moving icon stays the same target until release.
+                when {
+                    tappedTarget == Radial.TAP_CONTROL && group != null -> { pulse(); root(); requestFocus() }
+                    tappedTarget == Radial.TAP_CONTROL -> close()
+                    tappedTarget >= 0 && group != null -> {
+                        val app = children.getOrNull(tappedTarget)
+                        if (app != null) close { launch(app) } else close { showGroup(group) }
+                    }
+                    tappedTarget >= 0 -> {
+                        activateRoot(tappedTarget)
+                        if (!closeGate.isClosing && parent != null) requestFocus()
+                    }
+                    // If a transition has not drawn yet, do not activate hidden targets.
+                    tapWasAnimating -> requestFocus()
+                    else -> close()
+                }
+                invalidate()
+                return false
+            }
             if (group != null) {
                 val hit = if (movedInFolder) Radial.hit(finger, subLayout) { true } else -1
                 val app = children.getOrNull(hit)
@@ -370,6 +409,7 @@ class ArcWheel private constructor(
         super.onDraw(canvas)
         if (closeGate.isClosing) return
         val raw = if (ValueAnimator.areAnimatorsEnabled()) ((SystemClock.uptimeMillis() - openedAt) / 190f).coerceIn(0f, 1f) else 1f
+        drawnRaw = raw
         val progress = Radial.ease(raw)
         val group = category
         val layout = if (group == null) rootLayout else subLayout
@@ -385,7 +425,7 @@ class ArcWheel private constructor(
             val point = Radial.mix(transitionFrom, target, progress)
             if (raw > .12f) {
                 line(canvas, center, point, selected)
-                // Scale around each node center; hit regions use the stable final positions.
+                // Taps use these visible positions; continuous drags use fixed compass slots.
                 canvas.save()
                 val scale = .65f + .35f * progress
                 canvas.scale(scale, scale, point.x, point.y)
@@ -449,7 +489,7 @@ class ArcWheel private constructor(
     }
 
     companion object {
-        private const val PREFS = "arcstep_wheel"
+        private const val PREFS = WheelBackup.PREFS_NAME
         private const val OPTIONS = "Экран"
         private const val PIN = "pin:"
         private const val MAX_PINS = 2

@@ -36,6 +36,26 @@ object Radial {
             ?.takeIf { layout.nodes[it].dist(finger) <= layout.hitRadius }
             ?: -1
 
+    const val TAP_NONE = -1
+    const val TAP_CONTROL = -2
+
+    /**
+     * A discrete tap targets what was drawn on screen, not a future destination.
+     * Keep continuous drag hit-testing on the final, fixed compass layout.
+     */
+    fun tapHit(finger: Pt, layout: WheelLayout, from: Pt, raw: Float,
+        controlPadding: Float, available: (Int) -> Boolean): Int {
+        val progress = ease(raw)
+        val center = mix(from, layout.center, progress)
+        if (finger.dist(center) <= layout.controlRadius + controlPadding) return TAP_CONTROL
+        if (raw <= .12f) return TAP_NONE
+        val scale = .65f + .35f * progress
+        return layout.nodes.indices.filter(available)
+            .minByOrNull { mix(from, layout.nodes[it], progress).dist(finger) }
+            ?.takeIf { mix(from, layout.nodes[it], progress).dist(finger) <= layout.hitRadius * scale }
+            ?: TAP_NONE
+    }
+
     fun mix(a: Pt, b: Pt, fraction: Float): Pt =
         Pt(a.x + (b.x - a.x) * fraction, a.y + (b.y - a.y) * fraction)
 

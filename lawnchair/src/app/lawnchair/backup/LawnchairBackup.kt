@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.core.graphics.drawable.toBitmap
 import app.lawnchair.LawnchairProto.BackupInfo
+import app.lawnchair.arcstep.WheelBackup
 import app.lawnchair.util.hasFlag
 import app.lawnchair.util.scaleDownTo
 import app.lawnchair.util.scaleDownToDisplaySize
@@ -60,13 +61,21 @@ class LawnchairBackup(
     suspend fun restore(selectedContents: Int) {
         val handlers = mutableMapOf<String, suspend (InputStream) -> Unit>()
         val contents = selectedContents and info.contents
-        if (contents.hasFlag(INCLUDE_LAYOUT_AND_SETTINGS)) {
+        val restoreLayout = contents.hasFlag(INCLUDE_LAYOUT_AND_SETTINGS)
+        var wheelSettings: Map<String, Any>? = null
+        if (restoreLayout) {
+            // Validate the optional wheel entry before changing any launcher files.
+            // Older Lawnchair/Arcstep archives omit it: keep current wheel settings.
+            readZip(mapOf(WheelBackup.ENTRY_NAME to {
+                require(wheelSettings == null) { "Duplicate Arcstep wheel backup entry" }
+                wheelSettings = WheelBackup.decode(it)
+            }))
             handlers.putAll(
                 getFiles(context, forRestore = true).mapValues { entry ->
                     {
                         val file = entry.value
                         file.parentFile?.mkdirs()
-                        it.copyTo(file.outputStream())
+                        file.outputStream().use { output -> it.copyTo(output) }
                     }
                 },
             )
@@ -77,12 +86,30 @@ class LawnchairBackup(
                 wallpaperManager.setBitmap(BitmapFactory.decodeStream(it))
             }
         }
-        context.getDatabasePath(LAUNCHER_DB_FILE_NAME).parentFile?.deleteRecursively()
-        DeviceGridState(info.gridState).writeToPrefs(context, true)
+        if (restoreLayout) {
+            context.getDatabasePath(LAUNCHER_DB_FILE_NAME).parentFile?.deleteRecursively()
+            DeviceGridState(info.gridState).writeToPrefs(context, true)
+        }
         readZip(handlers)
 
-        var dbController = ModelDbController(context)
-        RestoreDbTask.performRestore(context, dbController)
+        if (restoreLayout) {
+            val dbController = ModelDbController(context)
+            RestoreDbTask.performRestore(context, dbController)
+            wheelSettings?.let { settings ->
+                // Write through SharedPreferences so the live cache matches the restored values.
+                withContext(Dispatchers.IO) {
+                    val edit = context.getSharedPreferences(WheelBackup.PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().clear()
+                    settings.forEach { (key, value) ->
+                        when (value) {
+                            is Boolean -> edit.putBoolean(key, value)
+                            is String -> edit.putString(key, value)
+                        }
+                    }
+                    check(edit.commit()) { "Failed to restore Arcstep wheel settings" }
+                }
+            }
+        }
     }
 
     private suspend fun readZip(handlers: Map<String, suspend (InputStream) -> Unit>) {
@@ -176,12 +203,15 @@ class LawnchairBackup(
                         if (contents.hasFlag(INCLUDE_LAYOUT_AND_SETTINGS)) {
                             out.putNextEntry(ZipEntry(SCREENSHOT_FILE_NAME))
                             screenshotBitmap.compress(Bitmap.CompressFormat.PNG, 85, out)
-                        }
+                            val wheelSettings = context.getSharedPreferences(WheelBackup.PREFS_NAME, Context.MODE_PRIVATE)
+                            out.putNextEntry(ZipEntry(WheelBackup.ENTRY_NAME))
+                            out.write(WheelBackup.encode(wheelSettings.all))
 
-                        getFiles(context, forRestore = false).entries.forEach {
-                            if (!it.value.exists()) return@forEach
-                            out.putNextEntry(ZipEntry(it.key))
-                            it.value.inputStream().copyTo(out)
+                            getFiles(context, forRestore = false).entries.forEach {
+                                if (!it.value.exists()) return@forEach
+                                out.putNextEntry(ZipEntry(it.key))
+                                it.value.inputStream().use { input -> input.copyTo(out) }
+                            }
                         }
                     }
                 }

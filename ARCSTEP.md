@@ -1,4 +1,4 @@
-# Arcstep 2.1.1
+# Arcstep 2.1.2
 
 An unofficial launcher based on Lawnchair 15 Beta 3
 (`505dbc40e6154c05158b5d0271c45f6a885a411b`). Upstream's Android Home activity,
@@ -53,3 +53,10 @@ The radial launcher uses Android's application catalog and local private prefere
 The Arcstep signed APK workflow is manual, restricted to this fork’s arcstep branch and signing environment. The private signing key and password are environment secrets, never source files. Signed outputs are verified against the public certificate SHA-256 fingerprint and the Arcstep package name. After the first install of a release signed by this key, future releases with higher version codes use the same signing identity. Earlier debug-signed APKs cannot be updated in place.
 
 2.1.1 fixes redundant removal of the radial overlay during Android touch cancellation by scheduling one guarded removal after dispatch.
+
+2.1.2 includes an optional versioned wheel settings entry in layout/settings backups,
+preserves existing wheel settings for older backups, avoids modifying the workspace for
+wallpaper-only restores, and resolves discrete taps at visible animated icon positions.
+The signed-build workflow optionally accepts an earlier signed artifact run ID to
+exercise an in-place update and Home role on a disposable Android 12 emulator.
+See [the regression checklist](docs/ARCSTEP_REGRESSION_CHECKLIST.md).

@@ -1,4 +1,4 @@
-# Arcstep 2.1.1
+# Arcstep 2.1.2
 
 An unofficial Android home launcher forked from [Lawnchair 15 Beta 3](https://github.com/LawnchairLauncher/lawnchair/releases/tag/v15.0.0-beta3.0). Hold an empty area on the home screen to reveal an animated wheel. Drag or tap an icon, open categories, and return using their dedicated back control. Stable compass slots keep their direction even near the edges. The normal Lawnchair workspace and customization remain available.
 
